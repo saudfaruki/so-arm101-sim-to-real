@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# LeRobot cache
+.cache/
+
+# Output files
+*.mp4
+*.png
+!docs/*.png
+
+# OS
+.DS_Store
