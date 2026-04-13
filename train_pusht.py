@@ -198,6 +198,14 @@ def load_checkpoint(
     ckpt = torch.load(path, map_location="cpu")
     policy.load_state_dict(ckpt["model_state_dict"])
     optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+    # Move optimizer state tensors to the same device as the model parameters.
+    # Without this, the optimizer's momentum buffers stay on CPU while parameters
+    # are on MPS, causing a device mismatch error on the first optimizer.step().
+    device = next(policy.parameters()).device
+    for state in optimizer.state.values():
+        for k, v in state.items():
+            if isinstance(v, torch.Tensor):
+                state[k] = v.to(device)
     return ckpt["step"]
 
 
@@ -221,8 +229,9 @@ def train(
 
     start_step = 0
     if resume is not None:
-        start_step = load_checkpoint(resume, policy, optimizer)
-        print(f"Resumed from step {start_step}")
+        last_step = load_checkpoint(resume, policy, optimizer)
+        start_step = last_step + 1  # +1 so we don't re-execute the already-completed step
+        print(f"Resumed from step {last_step}, continuing from step {start_step}")
 
     data_iter = cycle(dataloader)
     for step in range(start_step, steps):
