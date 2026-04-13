@@ -8,7 +8,7 @@ from itertools import cycle  # noqa: F401
 from pathlib import Path  # noqa: F401
 
 import torch
-import torch.nn.functional as F  # noqa: F401
+import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
 from torch.utils.data import DataLoader
 from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
@@ -113,6 +113,62 @@ x_min and x_max may be scalars or tensors broadcastable to x.
     return 2.0 * (x - x_min) / (x_max - x_min + 1e-8) - 1.0
 
 
+def training_step(
+    batch: dict,
+    policy: DiffusionPolicy,
+    noise_scheduler: DDPMScheduler,
+    norm_stats: dict[str, torch.Tensor],
+    device: str,
+) -> torch.Tensor:
+    """One DDPM training step. Returns scalar loss.
+
+    This is the core of diffusion policy training:
+    1. Encode observations into a global conditioning vector
+    2. Corrupt clean actions with Gaussian noise at a random timestep (DDPM forward process)
+    3. Ask the U-Net to predict that noise
+    4. Minimize MSE between predicted and actual noise
+    """
+    # Normalize state and action to [-1, 1]; images are already [0, 1] from dataset
+    obs_state = normalize_min_max(
+        batch["observation.state"].to(device),
+        norm_stats["state_min"], norm_stats["state_max"],
+    )  # (B, n_obs_steps=2, 2)
+
+    obs_image = batch["observation.image"].to(device)
+    # Images are already [0, 1] float from LeRobotDataset (verified in Task 2)
+
+    actions = normalize_min_max(
+        batch["action"].to(device),
+        norm_stats["action_min"], norm_stats["action_max"],
+    )  # (B, horizon=16, 2)
+
+    # _prepare_global_conditioning expects "observation.images" with a camera dim:
+    # (B, n_obs_steps, C, H, W) -> (B, n_obs_steps, 1_camera, C, H, W)
+    model_batch = {
+        "observation.state": obs_state,
+        "observation.images": obs_image.unsqueeze(2),
+    }
+
+    # Step 1: encode observations into conditioning vector for the U-Net
+    global_cond = policy.diffusion._prepare_global_conditioning(model_batch)
+
+    # Step 2: DDPM forward process — corrupt clean actions with noise at a random timestep
+    noise = torch.randn_like(actions)
+    timesteps = torch.randint(
+        0,
+        noise_scheduler.config.num_train_timesteps,
+        (actions.shape[0],),
+        device=device,
+    )
+    noisy_actions = noise_scheduler.add_noise(actions, noise, timesteps)
+
+    # Step 3: U-Net predicts the noise that was added
+    noise_pred = policy.diffusion.unet(noisy_actions, timesteps, global_cond=global_cond)
+
+    # Step 4: MSE between predicted and actual noise
+    return F.mse_loss(noise_pred, noise)
+
+
 def load_dataset(batch_size: int) -> tuple[LeRobotDataset, DataLoader]:
     dataset = LeRobotDataset("lerobot/pusht", delta_timestamps=DELTA_TIMESTAMPS)
     dataloader = DataLoader(
@@ -128,15 +184,18 @@ def load_dataset(batch_size: int) -> tuple[LeRobotDataset, DataLoader]:
 if __name__ == "__main__":
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     dataset, dataloader = load_dataset(batch_size=4)
+    policy, noise_scheduler = build_model(device)
     norm_stats = load_norm_stats(dataset, device)
+    optimizer = torch.optim.AdamW(
+        policy.parameters(), lr=1e-4, betas=(0.95, 0.999), eps=1e-8, weight_decay=1e-6
+    )
+
     batch = next(iter(dataloader))
-    state_norm = normalize_min_max(
-        batch["observation.state"].to(device),
-        norm_stats["state_min"], norm_stats["state_max"],
-    )
-    action_norm = normalize_min_max(
-        batch["action"].to(device),
-        norm_stats["action_min"], norm_stats["action_max"],
-    )
-    print("state_norm range: ", state_norm.min().item(), "to", state_norm.max().item())
-    print("action_norm range:", action_norm.min().item(), "to", action_norm.max().item())
+    optimizer.zero_grad()
+    loss = training_step(batch, policy, noise_scheduler, norm_stats, device)
+    loss.backward()
+    optimizer.step()
+
+    print(f"Loss: {loss.item():.4f}")
+    assert torch.isfinite(loss), "Loss is not finite — check normalization"
+    print("Training step OK")
