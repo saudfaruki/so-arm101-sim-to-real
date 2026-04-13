@@ -95,6 +95,21 @@ def build_model(device: str) -> tuple[DiffusionPolicy, DDPMScheduler]:
     return policy, noise_scheduler
 
 
+def load_norm_stats(dataset: LeRobotDataset, device: str) -> dict:
+    stats = dataset.meta.stats
+    return {
+        "state_min": torch.tensor(stats["observation.state"]["min"], dtype=torch.float32).to(device),
+        "state_max": torch.tensor(stats["observation.state"]["max"], dtype=torch.float32).to(device),
+        "action_min": torch.tensor(stats["action"]["min"], dtype=torch.float32).to(device),
+        "action_max": torch.tensor(stats["action"]["max"], dtype=torch.float32).to(device),
+    }
+
+
+def normalize_min_max(x: torch.Tensor, x_min: torch.Tensor, x_max: torch.Tensor) -> torch.Tensor:
+    """Map x from [x_min, x_max] to [-1, 1]."""
+    return 2.0 * (x - x_min) / (x_max - x_min + 1e-8) - 1.0
+
+
 def load_dataset(batch_size: int) -> tuple[LeRobotDataset, DataLoader]:
     dataset = LeRobotDataset("lerobot/pusht", delta_timestamps=DELTA_TIMESTAMPS)
     dataloader = DataLoader(
@@ -110,8 +125,15 @@ def load_dataset(batch_size: int) -> tuple[LeRobotDataset, DataLoader]:
 if __name__ == "__main__":
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     dataset, dataloader = load_dataset(batch_size=4)
-    policy, noise_scheduler = build_model(device)
-    n_params = sum(p.numel() for p in policy.parameters())
-    print(f"Device: {device}")
-    print(f"Parameters: {n_params:,}")
-    print(f"Scheduler timesteps: {noise_scheduler.config.num_train_timesteps}")
+    norm_stats = load_norm_stats(dataset, device)
+    batch = next(iter(dataloader))
+    state_norm = normalize_min_max(
+        batch["observation.state"].to(device),
+        norm_stats["state_min"], norm_stats["state_max"],
+    )
+    action_norm = normalize_min_max(
+        batch["action"].to(device),
+        norm_stats["action_min"], norm_stats["action_max"],
+    )
+    print("state_norm range: ", state_norm.min().item(), "to", state_norm.max().item())
+    print("action_norm range:", action_norm.min().item(), "to", action_norm.max().item())
