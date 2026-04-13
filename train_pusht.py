@@ -2,7 +2,7 @@
 Train a diffusion policy from scratch on the pushT task.
 Custom DDPM training loop — noise scheduling is explicit in this file.
 """
-import argparse  # noqa: F401
+import argparse
 import json
 from itertools import cycle
 from pathlib import Path
@@ -269,11 +269,26 @@ def load_dataset(batch_size: int) -> tuple[LeRobotDataset, DataLoader]:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Train diffusion policy on pushT from scratch")
+    parser.add_argument("--steps", type=int, default=200_000,
+                        help="Total training steps (default: 200k for full run)")
+    parser.add_argument("--batch-size", type=int, default=64,
+                        help="Batch size — reduce to 32 if MPS runs out of memory")
+    parser.add_argument("--checkpoint-dir", type=Path, default=Path("checkpoints"),
+                        help="Directory to save checkpoints")
+    parser.add_argument("--log-interval", type=int, default=100,
+                        help="Print loss every N steps")
+    parser.add_argument("--checkpoint-interval", type=int, default=5_000,
+                        help="Save a checkpoint every N steps")
+    parser.add_argument("--resume", type=Path, default=None,
+                        help="Path to a checkpoint to resume training from")
+    args = parser.parse_args()
+
     train(
-        steps=20,
-        batch_size=4,
-        checkpoint_dir=Path("checkpoints"),
-        log_interval=5,
-        checkpoint_interval=10,
-        resume=None,
+        steps=args.steps,
+        batch_size=args.batch_size,
+        checkpoint_dir=args.checkpoint_dir,
+        log_interval=args.log_interval,
+        checkpoint_interval=args.checkpoint_interval,
+        resume=args.resume,
     )
