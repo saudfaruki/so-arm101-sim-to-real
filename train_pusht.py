@@ -108,8 +108,8 @@ def load_norm_stats(dataset: LeRobotDataset, device: str) -> dict[str, torch.Ten
 def normalize_min_max(x: torch.Tensor, x_min: torch.Tensor, x_max: torch.Tensor) -> torch.Tensor:
     """Map x from [x_min, x_max] to [-1, 1].
 
-x_min and x_max may be scalars or tensors broadcastable to x.
-"""
+    x_min and x_max may be scalars or tensors broadcastable to x.
+    """
     return 2.0 * (x - x_min) / (x_max - x_min + 1e-8) - 1.0
 
 
@@ -153,6 +153,11 @@ def training_step(
     global_cond = policy.diffusion._prepare_global_conditioning(model_batch)
 
     # Step 2: DDPM forward process — corrupt clean actions with noise at a random timestep
+    if noise_scheduler.config.prediction_type != "epsilon":
+        raise NotImplementedError(
+            f"training_step only supports prediction_type='epsilon', "
+            f"got {noise_scheduler.config.prediction_type!r}"
+        )
     noise = torch.randn_like(actions)
     timesteps = torch.randint(
         0,
