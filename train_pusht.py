@@ -95,7 +95,7 @@ def build_model(device: str) -> tuple[DiffusionPolicy, DDPMScheduler]:
     return policy, noise_scheduler
 
 
-def load_norm_stats(dataset: LeRobotDataset, device: str) -> dict:
+def load_norm_stats(dataset: LeRobotDataset, device: str) -> dict[str, torch.Tensor]:
     stats = dataset.meta.stats
     return {
         "state_min": torch.tensor(stats["observation.state"]["min"], dtype=torch.float32).to(device),
@@ -106,7 +106,10 @@ def load_norm_stats(dataset: LeRobotDataset, device: str) -> dict:
 
 
 def normalize_min_max(x: torch.Tensor, x_min: torch.Tensor, x_max: torch.Tensor) -> torch.Tensor:
-    """Map x from [x_min, x_max] to [-1, 1]."""
+    """Map x from [x_min, x_max] to [-1, 1].
+
+x_min and x_max may be scalars or tensors broadcastable to x.
+"""
     return 2.0 * (x - x_min) / (x_max - x_min + 1e-8) - 1.0
 
 
