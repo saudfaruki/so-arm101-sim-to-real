@@ -12,7 +12,7 @@ import torch
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from lerobot.policies.diffusion.modeling_diffusion import DiffusionPolicy
 
-from train_pusht import _load_diffusion_config  # reuse the draccus workaround
+from train_pusht import _load_diffusion_config, load_norm_stats, normalize_min_max
 
 
 def load_policy(checkpoint_path: Path, device: str) -> tuple[DiffusionPolicy, int]:
@@ -29,11 +29,11 @@ def load_policy(checkpoint_path: Path, device: str) -> tuple[DiffusionPolicy, in
 def run_rollouts(policy: DiffusionPolicy, device: str, n_rollouts: int) -> float:
     """Run N rollouts in gym_pusht/PushT-v0. Returns success rate in [0, 1]."""
     dataset = LeRobotDataset("lerobot/pusht")
-    stats = dataset.meta.stats
-    state_min = torch.tensor(stats["observation.state"]["min"], dtype=torch.float32).to(device)
-    state_max = torch.tensor(stats["observation.state"]["max"], dtype=torch.float32).to(device)
-    action_min = torch.tensor(stats["action"]["min"], dtype=torch.float32).to(device)
-    action_max = torch.tensor(stats["action"]["max"], dtype=torch.float32).to(device)
+    norm_stats = load_norm_stats(dataset, device)
+    state_min  = norm_stats["state_min"]
+    state_max  = norm_stats["state_max"]
+    action_min = norm_stats["action_min"]
+    action_max = norm_stats["action_max"]
 
     env = gym.make(
         "gym_pusht/PushT-v0",
@@ -53,7 +53,7 @@ def run_rollouts(policy: DiffusionPolicy, device: str, n_rollouts: int) -> float
         while not done and step < 300:
             # Normalize state to [-1, 1]
             state_raw = torch.from_numpy(obs["agent_pos"]).float().to(device)
-            state = (2.0 * (state_raw - state_min) / (state_max - state_min + 1e-8) - 1.0).unsqueeze(0)
+            state = normalize_min_max(state_raw, state_min, state_max).unsqueeze(0)
 
             # Image: uint8 HWC from gym -> float CHW in [0, 1]
             image = torch.from_numpy(obs["pixels"]).float().permute(2, 0, 1).unsqueeze(0).to(device) / 255.0
