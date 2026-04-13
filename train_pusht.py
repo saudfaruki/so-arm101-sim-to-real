@@ -4,8 +4,8 @@ Custom DDPM training loop — noise scheduling is explicit in this file.
 """
 import argparse  # noqa: F401
 import json
-from itertools import cycle  # noqa: F401
-from pathlib import Path  # noqa: F401
+from itertools import cycle
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
@@ -174,6 +174,79 @@ def training_step(
     return F.mse_loss(noise_pred, noise)
 
 
+def save_checkpoint(
+    path: Path,
+    step: int,
+    policy: DiffusionPolicy,
+    optimizer: torch.optim.Optimizer,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({
+        "step": step,
+        "model_state_dict": policy.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+    }, path)
+    print(f"  -> checkpoint saved: {path}")
+
+
+def load_checkpoint(
+    path: Path,
+    policy: DiffusionPolicy,
+    optimizer: torch.optim.Optimizer,
+) -> int:
+    """Load checkpoint weights. Returns the step the checkpoint was saved at."""
+    ckpt = torch.load(path, map_location="cpu")
+    policy.load_state_dict(ckpt["model_state_dict"])
+    optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+    return ckpt["step"]
+
+
+def train(
+    steps: int,
+    batch_size: int,
+    checkpoint_dir: Path,
+    log_interval: int,
+    checkpoint_interval: int,
+    resume: Path | None,
+) -> None:
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    print(f"Training on {device} | steps: {steps} | batch: {batch_size}")
+
+    dataset, dataloader = load_dataset(batch_size)
+    policy, noise_scheduler = build_model(device)
+    norm_stats = load_norm_stats(dataset, device)
+    optimizer = torch.optim.AdamW(
+        policy.parameters(), lr=1e-4, betas=(0.95, 0.999), eps=1e-8, weight_decay=1e-6
+    )
+
+    start_step = 0
+    if resume is not None:
+        start_step = load_checkpoint(resume, policy, optimizer)
+        print(f"Resumed from step {start_step}")
+
+    data_iter = cycle(dataloader)
+    for step in range(start_step, steps):
+        batch = next(data_iter)
+        optimizer.zero_grad()
+        loss = training_step(batch, policy, noise_scheduler, norm_stats, device)
+        loss.backward()
+        optimizer.step()
+
+        if step % log_interval == 0:
+            print(f"step {step:7d} | loss {loss.item():.4f}")
+
+        if step > 0 and step % checkpoint_interval == 0:
+            save_checkpoint(
+                checkpoint_dir / f"step_{step:07d}.pt", step, policy, optimizer
+            )
+
+    # Always save a final checkpoint
+    save_checkpoint(
+        checkpoint_dir / f"step_{steps:07d}.pt", steps, policy, optimizer
+    )
+    print("Training complete.")
+
+
 def load_dataset(batch_size: int) -> tuple[LeRobotDataset, DataLoader]:
     dataset = LeRobotDataset("lerobot/pusht", delta_timestamps=DELTA_TIMESTAMPS)
     dataloader = DataLoader(
@@ -187,20 +260,11 @@ def load_dataset(batch_size: int) -> tuple[LeRobotDataset, DataLoader]:
 
 
 if __name__ == "__main__":
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    dataset, dataloader = load_dataset(batch_size=4)
-    policy, noise_scheduler = build_model(device)
-    norm_stats = load_norm_stats(dataset, device)
-    optimizer = torch.optim.AdamW(
-        policy.parameters(), lr=1e-4, betas=(0.95, 0.999), eps=1e-8, weight_decay=1e-6
+    train(
+        steps=20,
+        batch_size=4,
+        checkpoint_dir=Path("checkpoints"),
+        log_interval=5,
+        checkpoint_interval=10,
+        resume=None,
     )
-
-    batch = next(iter(dataloader))
-    optimizer.zero_grad()
-    loss = training_step(batch, policy, noise_scheduler, norm_stats, device)
-    loss.backward()
-    optimizer.step()
-
-    print(f"Loss: {loss.item():.4f}")
-    assert torch.isfinite(loss), "Loss is not finite — check normalization"
-    print("Training step OK")
