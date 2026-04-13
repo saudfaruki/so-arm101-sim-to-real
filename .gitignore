@@ -17,3 +17,6 @@ venv/
 
 # Git worktrees
 .worktrees/
+
+# Checkpoints
+checkpoints/
