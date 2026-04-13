@@ -16,7 +16,7 @@ from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from lerobot.policies.diffusion.modeling_diffusion import DiffusionPolicy
 from lerobot.policies.diffusion.configuration_diffusion import DiffusionConfig
-from lerobot.configs.types import FeatureType, PolicyFeature
+from lerobot.configs.types import FeatureType, NormalizationMode, PolicyFeature
 
 # Temporal windowing for pushT at 10 fps, n_obs_steps=2, horizon=16
 FPS = 10
@@ -30,15 +30,17 @@ DELTA_TIMESTAMPS = {
 }
 
 
-def build_model(device: str) -> tuple[DiffusionPolicy, DDPMScheduler]:
-    """Create a fresh DiffusionPolicy with random weights and a matching noise scheduler.
+def _load_diffusion_config() -> DiffusionConfig:
+    """Load DiffusionConfig from lerobot/diffusion_pusht hub checkpoint.
 
-    The architecture config is loaded from the pretrained HuggingFace checkpoint to
-    guarantee correct feature shapes and U-Net dims for pushT — but weights are NOT
-    loaded. DiffusionPolicy(config) always starts from random weights.
+    Workaround: DiffusionConfig.from_pretrained() calls draccus.parse() which fails
+    when the JSON contains a "type" key (draccus treats it as a dispatch key, not a
+    field). We download the config JSON directly and construct the dataclass manually,
+    bypassing draccus entirely.
 
-    Note: DiffusionConfig.from_pretrained() has a draccus bug with the "type" key in
-    the hub JSON, so we download and parse the config manually instead.
+    Note: the hub JSON has device="cuda"; PreTrainedConfig.__post_init__ will emit a
+    warning about switching to mps/cpu. This is expected and harmless — the device
+    is set explicitly by the caller via policy.to(device).
     """
     config_file = hf_hub_download(repo_id="lerobot/diffusion_pusht", filename="config.json")
     with open(config_file) as f:
@@ -54,7 +56,28 @@ def build_model(device: str) -> tuple[DiffusionPolicy, DDPMScheduler]:
 
     input_features = _parse_features(cfg_data.pop("input_features"))
     output_features = _parse_features(cfg_data.pop("output_features"))
-    config = DiffusionConfig(input_features=input_features, output_features=output_features, **cfg_data)
+
+    # Coerce types that JSON deserialization leaves as str/list instead of enum/tuple
+    if "normalization_mapping" in cfg_data:
+        cfg_data["normalization_mapping"] = {
+            k: NormalizationMode(v) for k, v in cfg_data["normalization_mapping"].items()
+        }
+    if isinstance(cfg_data.get("crop_shape"), list):
+        cfg_data["crop_shape"] = tuple(cfg_data["crop_shape"])
+    if isinstance(cfg_data.get("down_dims"), list):
+        cfg_data["down_dims"] = tuple(cfg_data["down_dims"])
+
+    return DiffusionConfig(input_features=input_features, output_features=output_features, **cfg_data)
+
+
+def build_model(device: str) -> tuple[DiffusionPolicy, DDPMScheduler]:
+    """Create a fresh DiffusionPolicy with random weights and a matching noise scheduler.
+
+    The architecture config is loaded from the pretrained HuggingFace checkpoint to
+    guarantee correct feature shapes and U-Net dims for pushT — but weights are NOT
+    loaded. DiffusionPolicy(config) always starts from random weights.
+    """
+    config = _load_diffusion_config()
 
     policy = DiffusionPolicy(config)
     policy.to(device)
