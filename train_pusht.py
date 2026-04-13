@@ -2,18 +2,18 @@
 Train a diffusion policy from scratch on the pushT task.
 Custom DDPM training loop — noise scheduling is explicit in this file.
 """
-import argparse
-from pathlib import Path
-from itertools import cycle
+import argparse  # noqa: F401
+from pathlib import Path  # noqa: F401
+from itertools import cycle  # noqa: F401
 
 import torch
-import torch.nn.functional as F
+import torch.nn.functional as F  # noqa: F401
 from torch.utils.data import DataLoader
-from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
+from diffusers.schedulers.scheduling_ddpm import DDPMScheduler  # noqa: F401
 
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
-from lerobot.policies.diffusion.modeling_diffusion import DiffusionPolicy
-from lerobot.policies.diffusion.configuration_diffusion import DiffusionConfig
+from lerobot.policies.diffusion.modeling_diffusion import DiffusionPolicy  # noqa: F401
+from lerobot.policies.diffusion.configuration_diffusion import DiffusionConfig  # noqa: F401
 
 # Temporal windowing for pushT at 10 fps, n_obs_steps=2, horizon=16
 FPS = 10
